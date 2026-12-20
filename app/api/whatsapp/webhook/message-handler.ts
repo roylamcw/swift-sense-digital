@@ -3,6 +3,7 @@ const MAX_MESSAGES_PER_WEBHOOK = 20;
 const MAX_TEXT_LENGTH = 4_096;
 const MESSAGE_ID_PATTERN = /^[A-Za-z0-9._~:+\/=\-]+$/;
 const NUMERIC_ID_PATTERN = /^\d+$/;
+const SENDER_ID_PATTERN = /^[1-9]\d{7,14}$/;
 const GRAPH_API_VERSION_PATTERN = /^v\d{1,3}\.\d{1,3}$/;
 
 export const TEST_AUTO_REPLY =
@@ -24,13 +25,18 @@ export type WhatsAppReplyConfiguration = {
   accessToken: string;
   graphApiVersion: string;
   phoneNumberId: string;
+  allowedSenderId: string;
 };
 
 export type ReplyConfigurationResult =
   | { ok: true; config: WhatsAppReplyConfiguration }
   | {
       ok: false;
-      reason: "disabled" | "missing_credentials" | "invalid_configuration";
+      reason:
+        | "disabled"
+        | "missing_credentials"
+        | "invalid_configuration"
+        | "invalid_sender_id";
     };
 
 export type WhatsAppSendResult =
@@ -40,6 +46,7 @@ export type WhatsAppSendResult =
       reason:
         | "invalid_reply_text"
         | "phone_number_id_mismatch"
+        | "sender_not_allowed"
         | "request_failed"
         | "meta_rejected";
       httpStatus?: number;
@@ -224,10 +231,32 @@ export function readReplyConfiguration(
     return { ok: false, reason: "invalid_configuration" };
   }
 
+  // The pilot permits one complete WhatsApp ID, including its country code.
+  const allowedSenderId = environment.WHATSAPP_AUTO_REPLY_SENDER_ID;
+  if (!allowedSenderId || !SENDER_ID_PATTERN.test(allowedSenderId)) {
+    return { ok: false, reason: "invalid_sender_id" };
+  }
+
   return {
     ok: true,
-    config: { accessToken, graphApiVersion, phoneNumberId },
+    config: { accessToken, graphApiVersion, phoneNumberId, allowedSenderId },
   };
+}
+
+export function replyBlockReason(
+  message: IncomingTextMessage,
+  configuration: WhatsAppReplyConfiguration
+) {
+  if (message.sourcePhoneNumberId !== configuration.phoneNumberId) {
+    return "phone_number_id_mismatch";
+  }
+  if (
+    !SENDER_ID_PATTERN.test(configuration.allowedSenderId) ||
+    message.senderWhatsAppId !== configuration.allowedSenderId
+  ) {
+    return "sender_not_allowed";
+  }
+  return undefined;
 }
 
 export class VolatileMessageDedupe {
@@ -279,8 +308,9 @@ export async function sendWhatsAppTextReply(
   configuration: WhatsAppReplyConfiguration,
   options: WhatsAppSendOptions = {}
 ): Promise<WhatsAppSendResult> {
-  if (message.sourcePhoneNumberId !== configuration.phoneNumberId) {
-    return { ok: false, reason: "phone_number_id_mismatch" };
+  const reason = replyBlockReason(message, configuration);
+  if (reason) {
+    return { ok: false, reason };
   }
 
   const replyText = readTrimmedString(
