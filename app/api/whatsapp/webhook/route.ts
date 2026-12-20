@@ -11,6 +11,7 @@ import {
 import {
   extractIncomingTextMessages,
   readReplyConfiguration,
+  replyBlockReason,
   sendWhatsAppTextReply,
   TEST_AUTO_REPLY,
   VolatileMessageDedupe,
@@ -19,7 +20,6 @@ import {
 import {
   createUpstashRestStore,
   getMessageDedupeKey,
-  type WhatsAppStateStore,
 } from "./redis-store";
 
 export const maxDuration = 30;
@@ -138,6 +138,20 @@ async function processIncomingTextMessages(
     return;
   }
 
+  // Gate each message before storage, sales qualification, AI and fallback replies.
+  const eligibleMessages = messages.filter(
+    (message) => !replyBlockReason(message, configuration.config)
+  );
+  if (eligibleMessages.length !== messages.length) {
+    console.info("[whatsapp-webhook] automatic replies filtered", {
+      blockedCount: messages.length - eligibleMessages.length,
+      eligibleCount: eligibleMessages.length,
+    });
+  }
+  if (eligibleMessages.length === 0) {
+    return;
+  }
+
   const redisConfiguration = createUpstashRestStore(process.env);
   const stateStore = redisConfiguration.ok
     ? redisConfiguration.store
@@ -158,7 +172,7 @@ async function processIncomingTextMessages(
   let sentCount = 0;
   let aiAttempted = false;
 
-  for (const message of messages) {
+  for (const message of eligibleMessages) {
     const durableDedupeKey = getMessageDedupeKey(message);
     const volatileDedupeKey = `${message.sourcePhoneNumberId}:${message.messageId}`;
     let dedupeBackend: "redis" | "volatile" = "volatile";
@@ -295,7 +309,7 @@ async function processIncomingTextMessages(
 
   console.info("[whatsapp-webhook] automatic reply batch completed", {
     aiReplyCount,
-    candidateCount: messages.length,
+    candidateCount: eligibleMessages.length,
     duplicateCount,
     fallbackReplyCount,
     failedCount,

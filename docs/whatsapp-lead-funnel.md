@@ -17,6 +17,7 @@ This runbook covers the controlled SSD WhatsApp qualification pilot. The funnel 
 
 The Vercel project needs these server-only variables:
 
+- `WHATSAPP_AUTO_REPLY_SENDER_ID` restricts every automatic reply to one full WhatsApp ID. Store it as a sensitive production variable with country code and digits only. Missing or invalid settings suppress all replies. The webhook checks both this ID and `WHATSAPP_PHONE_NUMBER_ID` before processing and again before sending. The AI and funnel allowlist below cannot expand this access.
 - `WHATSAPP_LEAD_FUNNEL_ENABLED`: set to `true` only for an approved controlled test.
 - `WHATSAPP_AI_ALLOWED_SENDER_IDS`: comma-separated WhatsApp numeric IDs; the funnel reuses the existing AI-pilot allowlist.
 - `KV_REST_API_URL`: supplied by the connected Upstash integration.

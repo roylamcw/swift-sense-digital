@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   extractIncomingTextMessages,
   readReplyConfiguration,
+  replyBlockReason,
   sendWhatsAppTextReply,
   TEST_AUTO_REPLY,
   VolatileMessageDedupe,
@@ -26,6 +27,7 @@ const sampleConfiguration = {
   accessToken: "secret-test-token",
   graphApiVersion: "v26.0",
   phoneNumberId: "123456789",
+  allowedSenderId: sampleMessage.senderWhatsAppId,
 };
 
 test("extracts a valid incoming text message without contact data", () => {
@@ -107,9 +109,66 @@ test("reads reply credentials only when explicitly enabled", () => {
       WHATSAPP_AUTO_REPLY_ENABLED: "true",
       WHATSAPP_ACCESS_TOKEN: "secret-test-token",
       WHATSAPP_PHONE_NUMBER_ID: "123456789",
+      WHATSAPP_AUTO_REPLY_SENDER_ID: sampleMessage.senderWhatsAppId,
     }),
     { ok: true, config: sampleConfiguration }
   );
+});
+
+test("disables all replies without exactly one numeric pilot sender", () => {
+  const invalidIds = [
+    undefined,
+    "",
+    "*",
+    "1234",
+    "+16505551234",
+    "16505551234,16505551111",
+    "16505551234\n",
+  ];
+  for (const id of invalidIds) {
+    assert.deepEqual(
+      readReplyConfiguration({
+        WHATSAPP_AUTO_REPLY_ENABLED: "true",
+        WHATSAPP_PHONE_NUMBER_ID: sampleConfiguration.phoneNumberId,
+        WHATSAPP_ACCESS_TOKEN: sampleConfiguration.accessToken,
+        WHATSAPP_AUTO_REPLY_SENDER_ID: id,
+      }),
+      { ok: false, reason: "invalid_sender_id" }
+    );
+  }
+});
+
+test("allows only the matching sender and business number in a mixed batch", () => {
+  const messages = [
+    { ...sampleMessage, senderWhatsAppId: "16509991234" },
+    { ...sampleMessage, sourcePhoneNumberId: "987654321" },
+    sampleMessage,
+  ];
+  assert.deepEqual(
+    messages.map((message) => replyBlockReason(message, sampleConfiguration)),
+    ["sender_not_allowed", "phone_number_id_mismatch", undefined]
+  );
+});
+
+test("blocks both fallback and custom replies before contacting Meta", async () => {
+  let calls = 0;
+  for (const replyText of [undefined, "Test reply"]) {
+    for (const allowedSenderId of [undefined, "", "1234", "16509991234"]) {
+      const result = await sendWhatsAppTextReply(
+        sampleMessage,
+        { ...sampleConfiguration, allowedSenderId },
+        {
+          replyText,
+          fetchImpl: async () => {
+            calls += 1;
+            return Response.json({});
+          },
+        }
+      );
+      assert.deepEqual(result, { ok: false, reason: "sender_not_allowed" });
+    }
+  }
+  assert.equal(calls, 0);
 });
 
 test("deduplicates within its TTL and releases failed work", () => {
