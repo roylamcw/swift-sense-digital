@@ -95,15 +95,29 @@ export async function pairTelegram(env: Environment, send = fetch, now = Math.fl
     const updates = await call("getUpdates", { limit: 100, timeout: 0 });
     if (!Array.isArray(updates) || updates.length >= 100) return "check_pending_updates";
     const candidates = new Set<number>();
+    // Keep only the furthest matching step, never message content or IDs.
+    const reasons = ["empty_queue", "no_private_text", "outside_window",
+      "no_start", "missing_code", "invalid_format", "code_mismatch"];
+    let progress = updates.length ? 1 : 0;
     for (const update of updates) {
       const m = privateMessage(update);
-      if (!m || m.date < cfg.issued || m.date > now + 30) continue;
-      const invite = /^\/start ([A-Za-z0-9_-]{32,64})$/.exec(m.text)?.[1];
-      if (invite && matches(createHash("sha256").update(invite).digest("hex"), cfg.digest)) {
+      if (!m) continue;
+      progress = Math.max(progress, 2);
+      if (m.date < cfg.issued || m.date > now + 30) continue;
+      progress = Math.max(progress, 3);
+      const [command, invite, ...extra] = m.text.trim().split(/\s+/);
+      if (!/^\/start(?:@ssdcrewbot)?$/i.test(command)) continue;
+      progress = Math.max(progress, 4);
+      if (!invite) continue;
+      progress = Math.max(progress, 5);
+      if (extra.length || !/^[A-Za-z0-9_-]{32,64}$/.test(invite)) continue;
+      progress = 6;
+      if (matches(createHash("sha256").update(invite).digest("hex"), cfg.digest)) {
         candidates.add(m.id);
       }
     }
-    if (candidates.size !== 1) return candidates.size ? "ambiguous_pairing" : "no_match";
+    if (!candidates.size) return "no_match " + reasons[progress];
+    if (candidates.size !== 1) return "ambiguous_pairing";
     const [id] = candidates;
     const installed = await call("setWebhook", {
       url: WEBHOOK_URL,

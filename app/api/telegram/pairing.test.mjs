@@ -74,6 +74,32 @@ test("wrong bot, established webhooks and ambiguous invitations are left alone",
     "telegram_request_failed getMe transport");
 });
 
+test("accept spacing around an exact invite only for this bot", async () => {
+  for (const text of ["  " + start + "\n", "/start  " + invite, "/start@SSDCrewBot\t" + invite,
+    "/start@ssdcrewbot\u00a0" + invite]) {
+    assert.equal((await simulate({ updates: [msg(321, text)] })).state, "registered");
+  }
+  const second = msg(322, "/start@SSDCrewBot  " + invite);
+  assert.equal((await simulate({ updates: [msg(321, start), second] })).state, "ambiguous_pairing");
+});
+
+test("failure reasons expose no user data and never admit a partial match", async () => {
+  const changed = (invite[0] === "a" ? "A" : "a") + invite.slice(1);
+  for (const [updates, reason] of [
+    [[], "empty_queue"], [[msg(321, start, { forward_origin: {} })], "no_private_text"],
+    [[msg(321, start, { date: now - 120 })], "outside_window"],
+    [[msg(321, "/start@OtherBot " + invite)], "no_start"],
+    [[msg(321, "/start")], "missing_code"],
+    [[msg(321, start + " extra")], "invalid_format"],
+    [[msg(321, "/start " + invite.slice(0, 31))], "invalid_format"],
+    [[msg(321, "/start " + changed), msg()], "code_mismatch"],
+  ]) {
+    const result = await simulate({ updates });
+    assert.equal(result.state, "no_match " + reason);
+    assert.equal(result.registration, undefined);
+  }
+});
+
 test("only fixed stages and safe codes reach the pairing log", async () => {
   const steps = ["getMe", "getWebhookInfo", "getUpdates", "setWebhook", "verifyWebhook"];
   for (const [stop, stage] of steps.entries()) {
