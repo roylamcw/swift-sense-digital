@@ -1,0 +1,108 @@
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+
+const WEBHOOK_URL = "https://www.swiftsensedigital.com/api/telegram/webhook";
+const PAIR_WINDOW = 30 * 60;
+type Environment = Record<string, string | undefined>;
+
+export function configuration(env: Environment) {
+  const token = env.TELEGRAM_BOT_TOKEN?.trim();
+  const request = env.TELEGRAM_PAIR_REQUEST?.trim();
+  if (env.VERCEL_ENV !== "production" || !token || !request ||
+      !/^\d{5,16}:[\w-]{30,80}$/.test(token) || !/^\d{10}:[a-f0-9]{64}$/.test(request)) {
+    return null;
+  }
+  const [issued, digest] = request.split(":");
+  return { token, request, issued: Number(issued), digest };
+}
+
+type Configuration = NonNullable<ReturnType<typeof configuration>>;
+
+export function privateMessage(update: unknown) {
+  if (!update || typeof update !== "object" || !("message" in update) ||
+      !("update_id" in update) || !Number.isSafeInteger(update.update_id)) return null;
+  const m = update.message as {
+    chat?: { type?: string; id?: number };
+    from?: { id?: number; is_bot?: boolean };
+    date: number; message_id: number; text?: string;
+  };
+  const id = m?.from?.id;
+  if (!id || !Number.isSafeInteger(id) || id <= 0 || m.from?.is_bot !== false ||
+      m.chat?.type !== "private" || id !== m.chat.id ||
+      !Number.isSafeInteger(m.date) || !Number.isSafeInteger(m.message_id) ||
+      m.message_id <= 0 || typeof m.text !== "string" ||
+      "forward_origin" in m || "via_bot" in m || "business_connection_id" in m) return null;
+  return { id, date: m.date, text: m.text };
+}
+
+// The two parts authenticate Telegram's callback and pin the one paired user.
+// The header contains neither the raw Telegram user ID nor the bot token.
+export function tag(config: Configuration, kind: "webhook" | "sender", id = 0) {
+  return createHmac("sha256", config.token)
+    .update(["ssd-crew-v1", config.request, kind, id].join(":")).digest("base64url");
+}
+
+export function matches(value: string, expected: string) {
+  const a = Buffer.from(value);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+// Production operator opt-in only. Never poll a bot with an existing webhook,
+// advance its update offset, drop pending updates, or replace another service.
+export async function pairTelegram(env: Environment, send = fetch, now = Math.floor(Date.now() / 1000)) {
+  if (env.VERCEL_ENV !== "production" || !env.TELEGRAM_PAIR_REQUEST) return "inactive";
+  const cfg = configuration(env);
+  if (!cfg) return "check_settings";
+  if (cfg.issued > now || now - cfg.issued > PAIR_WINDOW) return "inactive";
+  const { token } = cfg;
+
+  async function call(method: string, params: Record<string, unknown> = {}) {
+    const res = await send("https://api.telegram.org/bot" + token + "/" + method, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      redirect: "error",
+      cache: "no-store",
+      body: JSON.stringify(params),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) throw new Error("telegram_request_failed");
+    const data = await res.json();
+    if (data?.ok !== true) throw new Error("telegram_request_failed");
+    return data.result;
+  }
+
+  try {
+    const me = await call("getMe");
+    if (me?.is_bot !== true || me.username?.toLowerCase() !== "ssdcrewbot") return "wrong_bot";
+    const current = await call("getWebhookInfo");
+    if (current?.url === WEBHOOK_URL) return "already_registered";
+    if (current?.url !== "") return "existing_webhook_untouched";
+
+    const updates = await call("getUpdates", { limit: 100, timeout: 0 });
+    if (!Array.isArray(updates) || updates.length >= 100) return "check_pending_updates";
+    const candidates = new Set<number>();
+    for (const update of updates) {
+      const m = privateMessage(update);
+      if (!m || m.date < cfg.issued || m.date > now + 30) continue;
+      const invite = /^\/start ([A-Za-z0-9_-]{32,64})$/.exec(m.text)?.[1];
+      if (invite && matches(createHash("sha256").update(invite).digest("hex"), cfg.digest)) {
+        candidates.add(m.id);
+      }
+    }
+    if (candidates.size !== 1) return candidates.size ? "ambiguous_pairing" : "no_match";
+    const [id] = candidates;
+    const installed = await call("setWebhook", {
+      url: WEBHOOK_URL,
+      allowed_updates: ["message"],
+      max_connections: 1,
+      drop_pending_updates: false,
+      secret_token: tag(cfg, "webhook") + "_" + tag(cfg, "sender", id),
+    });
+    if (installed !== true) return "registration_unverified";
+    const check = await call("getWebhookInfo");
+    return check?.url === WEBHOOK_URL ? "registered" : "registration_unverified";
+  } catch {
+    // Errors from fetch may contain the full credential-bearing URL.
+    return "telegram_request_failed";
+  }
+}

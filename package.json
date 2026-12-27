@@ -5,10 +5,11 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "postbuild": "node scripts/pair-telegram.mjs",
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit --incremental false",
-    "test": "node --experimental-strip-types --test app/api/whatsapp/webhook/*.test.mjs app/api/contact/*.test.mjs"
+    "test": "node --experimental-strip-types --test app/api/whatsapp/webhook/*.test.mjs app/api/contact/*.test.mjs app/api/telegram/*.test.mjs"
   },
   "dependencies": {
     "@ai-sdk/react": "^4.0.40",

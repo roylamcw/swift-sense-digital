@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import test from "node:test";
+import { pairTelegram } from "./pairing.ts";
+import { POST } from "./webhook/route.ts";
+
+const now = Math.floor(Date.now() / 1000);
+const invite = randomBytes(24).toString("base64url");
+const env = {
+  VERCEL_ENV: "production",
+  TELEGRAM_BOT_TOKEN: "123456:" + randomBytes(32).toString("base64url"),
+  TELEGRAM_PAIR_REQUEST: [now - 60, createHash("sha256").update(invite).digest("hex")].join(":"),
+};
+function msg(id = 321, text = "ESS Alpha Test 1", fields = {}) {
+  return { update_id: 55, message: {
+    message_id: 15, date: now, chat: { type: "private", id }, from: { id, is_bot: false },
+    text, ...fields,
+  }};
+}
+const start = "/start " + invite;
+
+async function simulate(options = {}) {
+  const methods = [];
+  let registration;
+  const send = async (url, init) => {
+    assert.equal(new URL(url).origin, "https://api.telegram.org");
+    assert.equal(init.redirect, "error");
+    const key = url.split("/").pop();
+    methods.push(key);
+    let result;
+    switch (key) {
+      case "getMe": result = { is_bot: true, username: options.bot ?? "SSDCrewBot" }; break;
+      case "getWebhookInfo": result = { url: registration?.url ?? options.existing ?? "" }; break;
+      case "getUpdates":
+        assert.equal(JSON.parse(init.body).offset, undefined);
+        result = options.updates ?? [msg(321, start)]; break;
+      case "setWebhook": registration = JSON.parse(init.body); result = true; break;
+      default: assert.fail("Unexpected method");
+    }
+    return Response.json({ ok: true, result });
+  };
+  const state = await pairTelegram(options.env ?? env, send, now);
+  return { state, registration, methods };
+}
+
+function post(value, secret = "") {
+  return POST(new Request("https://example.org/api/telegram/webhook", {
+    method: "POST", body: typeof value === "string" ? value : JSON.stringify(value),
+    headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": secret },
+  }));
+}
+
+test("pairing is dormant outside an explicitly requested production window", async () => {
+  for (const settings of [{}, { ...env, VERCEL_ENV: "preview" },
+    { ...env, TELEGRAM_PAIR_REQUEST: "" }, { ...env, TELEGRAM_BOT_TOKEN: "" }]) {
+    assert.deepEqual((await simulate({ env: settings })).methods, []);
+  }
+  assert.equal(await pairTelegram(env, () => assert.fail(), now + 1900), "inactive");
+  assert.equal(await pairTelegram(env, () => assert.fail(), now - 90), "inactive");
+});
+
+test("wrong bot, established webhooks and ambiguous invitations are left alone", async () => {
+  for (const options of [
+    { bot: "AnotherBot" }, { existing: "https://example.org/other" },
+    { existing: "https://www.swiftsensedigital.com/api/telegram/webhook" },
+    { updates: [msg(321, start), msg(322, start)] }, { updates: [msg(321, "/start invalid")] },
+    { updates: [msg(321, start, { date: now - 2000 })] }, { updates: [msg(321, start, { forward_origin: {} })] },
+    { updates: [msg(321, start, { chat: { type: "group", id: 321 } })] },
+    { updates: Array(100).fill(msg(321, start)) },
+  ]) {
+    assert.equal((await simulate(options)).registration, undefined);
+  }
+  assert.equal(await pairTelegram(env, async () => { throw Error("transport failure"); }, now),
+    "telegram_request_failed");
+});
+
+test("one verified private sender can receive the fixed acknowledgement", async (t) => {
+  const originals = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of Object.entries(originals)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, env);
+  const { methods, state, registration } = await simulate();
+  assert.equal(state, "registered");
+  assert.deepEqual(methods, ["getMe", "getWebhookInfo", "getUpdates", "setWebhook", "getWebhookInfo"]);
+  assert.equal(registration.url, "https://www.swiftsensedigital.com/api/telegram/webhook");
+  assert.equal(registration.drop_pending_updates, false);
+  assert.deepEqual(registration.allowed_updates, ["message"]);
+  const secret = registration.secret_token;
+  assert.match(secret, /^[A-Za-z0-9_-]{87}$/);
+  assert.equal((await post(msg())).status, 403);
+  assert.equal((await post(msg(), "Z".repeat(87))).status, 403);
+  const response = await post(msg(), secret);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await response.json(), {
+    method: "sendMessage", chat_id: 321,
+    text: "Hello CW! Your message has been received. ESS Alpha Telegram is operational.",
+  });
+  assert.equal(await (await post(msg(), secret)).text(), "");
+  for (const other of [msg(322), msg(321, "unrelated"), msg(321, start),
+    msg(321, undefined, { from: { id: 321, is_bot: true } }),
+    msg(321, undefined, { chat: { type: "private", id: 777 } }),
+    msg(321, undefined, { chat: { type: "group", id: 321 } }),
+    msg(321, undefined, { forward_origin: {} }), msg(321, undefined, { date: now - 900 }),
+    msg(321, undefined, { date: now + 600 }), { edited_message: msg().message },
+    null, "{", "x".repeat(34000), { message: null, update_id: 100 }]) {
+    const silent = await post(other?.message ? { ...other, update_id: 56 } : other, secret);
+    assert.equal(silent.status, 200);
+    assert.equal(await silent.text(), "");
+  }
+  delete process.env.TELEGRAM_PAIR_REQUEST;
+  assert.equal((await post(msg(), secret)).status, 404);
+});
