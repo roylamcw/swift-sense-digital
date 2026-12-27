@@ -71,7 +71,33 @@ test("wrong bot, established webhooks and ambiguous invitations are left alone",
     assert.equal((await simulate(options)).registration, undefined);
   }
   assert.equal(await pairTelegram(env, async () => { throw Error("transport failure"); }, now),
-    "telegram_request_failed");
+    "telegram_request_failed getMe transport");
+});
+
+test("only fixed stages and safe codes reach the pairing log", async () => {
+  const steps = ["getMe", "getWebhookInfo", "getUpdates", "setWebhook", "verifyWebhook"];
+  for (const [stop, stage] of steps.entries()) {
+    let step = 0;
+    const results = [{ is_bot: true, username: "SSDCrewBot" }, { url: "" }, [msg(321, start)], true];
+    const state = await pairTelegram(env, async () => {
+      if (step === stop) return Response.json({
+        ok: false, error_code: 401, description: "private " + invite,
+      }, { status: 401 });
+      return Response.json({ ok: true, result: results[step++] });
+    }, now);
+    assert.equal(state, "telegram_request_failed " + stage + " rejected http=401 telegram=401");
+    assert.equal(step, stop);
+  }
+  assert.equal(await pairTelegram(env, async () => new Response(invite, { status: 429 }), now),
+    "telegram_request_failed getMe invalid_json http=429");
+  assert.equal(await pairTelegram(env, async () => Response.json({ error_code: invite }), now),
+    "telegram_request_failed getMe rejected http=200 telegram=none");
+  for (const cause of ["ENOTFOUND", invite]) {
+    const result = await pairTelegram(env, async () => {
+      throw new Error(env.TELEGRAM_BOT_TOKEN, { cause: { code: cause } });
+    }, now);
+    assert.equal(result, "telegram_request_failed getMe transport" + (cause === invite ? "" : " ENOTFOUND"));
+  }
 });
 
 test("one verified private sender can receive the fixed acknowledgement", async (t) => {

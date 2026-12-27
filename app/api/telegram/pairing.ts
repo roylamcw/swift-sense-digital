@@ -56,7 +56,17 @@ export async function pairTelegram(env: Environment, send = fetch, now = Math.fl
   if (cfg.issued > now || now - cfg.issued > PAIR_WINDOW) return "inactive";
   const { token } = cfg;
 
-  async function call(method: string, params: Record<string, unknown> = {}) {
+  // Record only operator-defined stages and bounded numeric response codes.
+  // Request URLs, exceptions and Telegram descriptions may contain secrets.
+  type Method = "getMe" | "getWebhookInfo" | "getUpdates" | "setWebhook";
+  let stage: Method | "verifyWebhook" = "getMe";
+  let failed = "unexpected";
+  const code = (n: unknown) => typeof n === "number" && Number.isInteger(n) &&
+    n >= 100 && n <= 599 ? n : "none";
+
+  async function call(method: Method, params: Record<string, unknown> = {}, verify = false) {
+    stage = verify ? "verifyWebhook" : method;
+    failed = "transport";
     const res = await send("https://api.telegram.org/bot" + token + "/" + method, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -65,9 +75,13 @@ export async function pairTelegram(env: Environment, send = fetch, now = Math.fl
       body: JSON.stringify(params),
       signal: AbortSignal.timeout(8000),
     });
-    if (!res.ok) throw new Error("telegram_request_failed");
+    failed = "invalid_json http=" + code(res.status);
     const data = await res.json();
-    if (data?.ok !== true) throw new Error("telegram_request_failed");
+    if (!res.ok || data?.ok !== true) {
+      failed = "rejected http=" + code(res.status) + " telegram=" + code(data?.error_code);
+      throw new Error("telegram_request_failed");
+    }
+    failed = "unexpected";
     return data.result;
   }
 
@@ -99,10 +113,20 @@ export async function pairTelegram(env: Environment, send = fetch, now = Math.fl
       secret_token: tag(cfg, "webhook") + "_" + tag(cfg, "sender", id),
     });
     if (installed !== true) return "registration_unverified";
-    const check = await call("getWebhookInfo");
+    const check = await call("getWebhookInfo", {}, true);
     return check?.url === WEBHOOK_URL ? "registered" : "registration_unverified";
-  } catch {
-    // Errors from fetch may contain the full credential-bearing URL.
-    return "telegram_request_failed";
+  } catch (error) {
+    if (failed === "transport" && error instanceof Error) {
+      if (error.name === "TimeoutError") failed = "timeout";
+      const cause = error.cause;
+      if (cause && typeof cause === "object" && "code" in cause) {
+        const allowed = ["ECONNRESET", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN",
+          "ECONNREFUSED", "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT"];
+        if (typeof cause.code === "string" && allowed.includes(cause.code)) {
+          failed += " " + cause.code;
+        }
+      }
+    }
+    return "telegram_request_failed " + stage + " " + failed;
   }
 }
