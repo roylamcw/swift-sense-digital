@@ -2,6 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 const WEBHOOK_URL = "https://www.swiftsensedigital.com/api/telegram/webhook";
 const PAIR_WINDOW = 30 * 60;
+const DELIVERY_WINDOW = 24 * 60 * 60;
 type Environment = Record<string, string | undefined>;
 
 export function configuration(env: Environment) {
@@ -47,13 +48,40 @@ export function matches(value: string, expected: string) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+// Never print Telegram's free text, URLs, addresses or identifiers.
+function deliverySummary(info: Record<string, unknown>, now: number) {
+  const count = info.pending_update_count;
+  const pending = typeof count === "number" && Number.isInteger(count) &&
+    count >= 0 && count <= 2147483647 ? count : "unknown";
+  const date = info.last_error_date;
+  const time = typeof date === "number" && Number.isInteger(date) &&
+    date >= 1000000000 && date <= now + 60 ? new Date(date * 1000).toISOString()
+    : date === undefined ? "none" : "unknown";
+  const message = info.last_error_message;
+  let error = message === undefined && date === undefined ? "none" : "other";
+  if (typeof message === "string") {
+    const status = /^Wrong response from the webhook:\s*([345]\d\d)(?:\s|$)/i.exec(message);
+    if (status) error = "http_" + status[1];
+    else if (/timed out|timeout/i.test(message)) error = "timeout";
+    else if (/certificate|ssl|tls/i.test(message)) error = "tls";
+    else if (/resolve|dns/i.test(message)) error = "dns";
+    else if (/connection/i.test(message)) error = "connection";
+  }
+  return "delivery pending=" + pending + " last_error_time=" + time + " error=" + error;
+}
+
 // Production operator opt-in only. Never poll a bot with an existing webhook,
 // advance its update offset, drop pending updates, or replace another service.
-export async function pairTelegram(env: Environment, send = fetch, now = Math.floor(Date.now() / 1000)) {
+export async function pairTelegram(
+  env: Environment, send = fetch, now = Math.floor(Date.now() / 1000),
+  { checkDelivery = false } = {},
+) {
   if (env.VERCEL_ENV !== "production" || !env.TELEGRAM_PAIR_REQUEST) return "inactive";
   const cfg = configuration(env);
   if (!cfg) return "check_settings";
-  if (cfg.issued > now || now - cfg.issued > PAIR_WINDOW) return "inactive";
+  const age = now - cfg.issued;
+  const deliveryOnly = age > PAIR_WINDOW;
+  if (age < 0 || age > DELIVERY_WINDOW || (deliveryOnly && !checkDelivery)) return "inactive";
   const { token } = cfg;
 
   // Record only operator-defined stages and bounded numeric response codes.
@@ -89,7 +117,11 @@ export async function pairTelegram(env: Environment, send = fetch, now = Math.fl
     const me = await call("getMe");
     if (me?.is_bot !== true || me.username?.toLowerCase() !== "ssdcrewbot") return "wrong_bot";
     const current = await call("getWebhookInfo");
-    if (current?.url === WEBHOOK_URL) return "already_registered";
+    if (current?.url === WEBHOOK_URL) {
+      return checkDelivery ? deliverySummary(current, now) : "already_registered";
+    }
+    // Past 30 minutes, even a missing or malformed webhook cannot trigger pairing.
+    if (deliveryOnly) return "delivery webhook_unverified";
     if (current?.url !== "") return "existing_webhook_untouched";
 
     const updates = await call("getUpdates", { limit: 100, timeout: 0 });
