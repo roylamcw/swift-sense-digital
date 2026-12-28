@@ -183,7 +183,7 @@ test("only fixed stages and safe codes reach the pairing log", async () => {
   }
 });
 
-test("one verified private sender can receive the fixed acknowledgement", async (t) => {
+test("only the paired private sender gets crew features, even after the original test day", async (t) => {
   const originals = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   t.after(() => {
     for (const [key, value] of Object.entries(originals)) {
@@ -209,17 +209,48 @@ test("one verified private sender can receive the fixed acknowledgement", async 
     text: "Hello CW! Your message has been received. ESS Alpha Telegram is operational.",
   });
   assert.equal(await (await post(msg(), secret)).text(), "");
-  for (const other of [msg(322), msg(321, "unrelated"), msg(321, start),
+  for (const other of [msg(321, "   "),
     msg(321, undefined, { from: { id: 321, is_bot: true } }),
     msg(321, undefined, { chat: { type: "private", id: 777 } }),
     msg(321, undefined, { chat: { type: "group", id: 321 } }),
     msg(321, undefined, { forward_origin: {} }), msg(321, undefined, { date: now - 900 }),
+    msg(322, "/start", { chat: { type: "group", id: 322 } }),
+    msg(322, "/start", { via_bot: {} }), msg(322, "/start", { business_connection_id: "x" }),
     msg(321, undefined, { date: now + 600 }), { edited_message: msg().message },
     null, "{", "x".repeat(34000), { message: null, update_id: 100 }]) {
     const silent = await post(other?.message ? { ...other, update_id: 56 } : other, secret);
     assert.equal(silent.status, 200);
     assert.equal(await silent.text(), "");
   }
+  const send = (update_id, id, text, date = now) =>
+    post({ ...msg(id, text, { date }), update_id }, secret);
+  const guest = await (await send(1000, 322, "/start")).json();
+  assert.equal(guest.method, "sendMessage");
+  assert.equal(guest.chat_id, 322);
+  assert.match(guest.text, /invitation/);
+  assert.doesNotMatch(guest.text, /CW|ESS|shift|roster|321/);
+  assert.equal((await (await send(1001, 322, "Busy Tue after 6pm")).json()).text, guest.text);
+  assert.equal(await (await send(1001, 322, "Busy Tue after 6pm")).text(), "");
+  assert.match((await (await send(56, 321, "hello")).json()).text, /Hi CW/);
+  assert.equal(await (await post(msg(), secret)).text(), "");
+
+  // The original secret stays registered. Advance the clock past the old
+  // deadline without changing configuration or minting another invitation.
+  const later = now + 30 * 86400;
+  t.mock.method(Date, "now", () => later * 1000);
+  assert.equal(await (await send(99, 321, "/status", later - 301)).text(), "");
+  assert.equal(await (await send(100, 321, "/status", later + 31)).text(), "");
+  const fresh = await (await send(2, 321, "/status", later)).json();
+  assert.match(fresh.text, /online, CW/);
+  assert.equal(fresh.chat_id, 321);
+  assert.equal(await (await send(2, 321, "/status", later)).text(), "");
+  assert.equal((await (await send(3, 322, start, later)).json()).text, guest.text);
+  const preview = await (await send(4, 321, "Free tomorrow from 2pm to 6pm", later)).json();
+  assert.match(preview.text, /2pm to 6pm/);
+  assert.match(preview.text, /Nothing has been saved/);
+  process.env.VERCEL_ENV = "preview";
+  assert.equal((await send(5, 321, "/status", later)).status, 404);
+  process.env.VERCEL_ENV = "production";
   delete process.env.TELEGRAM_PAIR_REQUEST;
   assert.equal((await post(msg(), secret)).status, 404);
 });
