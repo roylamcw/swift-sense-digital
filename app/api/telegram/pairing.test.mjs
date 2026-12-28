@@ -30,7 +30,7 @@ async function simulate(options = {}) {
     let result;
     switch (key) {
       case "getMe": result = { is_bot: true, username: options.bot ?? "SSDCrewBot" }; break;
-      case "getWebhookInfo": result = { url: registration?.url ?? options.existing ?? "" }; break;
+      case "getWebhookInfo": result = { ...options.info, url: registration?.url ?? options.existing ?? "" }; break;
       case "getUpdates":
         assert.equal(JSON.parse(init.body).offset, undefined);
         result = options.updates ?? [msg(321, start)]; break;
@@ -39,7 +39,9 @@ async function simulate(options = {}) {
     }
     return Response.json({ ok: true, result });
   };
-  const state = await pairTelegram(options.env ?? env, send, now);
+  const state = await pairTelegram(options.env ?? env, send, options.at ?? now, {
+    checkDelivery: options.checkDelivery,
+  });
   return { state, registration, methods };
 }
 
@@ -57,6 +59,61 @@ test("pairing is dormant outside an explicitly requested production window", asy
   }
   assert.equal(await pairTelegram(env, () => assert.fail(), now + 1900), "inactive");
   assert.equal(await pairTelegram(env, () => assert.fail(), now - 90), "inactive");
+});
+
+const webhook = "https://www.swiftsensedigital.com/api/telegram/webhook";
+const issued = now - 60;
+const inspect = { checkDelivery: true, at: issued + 3600, existing: webhook };
+
+test("postbuild status reads cannot register, poll or send after 30 minutes", async () => {
+  for (const existing of ["", "https://example.org/" + invite, 42, webhook]) {
+    for (const at of [issued + 1801, issued + 86400]) {
+      const result = await simulate({ ...inspect, existing, at, info: { pending_update_count: 0 } });
+      assert.deepEqual(result.methods, ["getMe", "getWebhookInfo"]);
+      assert.equal(result.registration, undefined);
+      assert.equal(result.state, existing === webhook
+        ? "delivery pending=0 last_error_time=none error=none" : "delivery webhook_unverified");
+    }
+  }
+  const wrong = await simulate({ ...inspect, bot: "OtherBot" });
+  assert.deepEqual(wrong.methods, ["getMe"]);
+  assert.equal(wrong.state, "wrong_bot");
+});
+
+test("delivery reads respect production, test expiry and the original registration window", async () => {
+  for (const override of [{ at: issued - 1 }, { at: issued + 86401 },
+    { env: { ...env, VERCEL_ENV: "preview" } }, { env: {} },
+    { env: { ...env, TELEGRAM_PAIR_REQUEST: "invalid" } }]) {
+    assert.deepEqual((await simulate({ ...inspect, ...override })).methods, []);
+  }
+  const pairing = await simulate({ checkDelivery: true, at: issued + 1800 });
+  assert.equal(pairing.state, "registered");
+  assert.equal(pairing.registration.drop_pending_updates, false);
+});
+
+test("delivery summaries expose only validated counts, times and fixed error labels", async () => {
+  for (const [message, category] of [
+    ["Wrong response from the webhook: 429 Too Many Requests " + invite, "http_429"],
+    ["Wrong response from the webhook: 403 Forbidden", "http_403"],
+    ["Wrong response from the webhook: 307 Temporary Redirect", "http_307"],
+    ["Wrong response from the webhook: 429123", "other"],
+    ["Connection timed out", "timeout"], ["SSL certificate " + invite, "tls"],
+    ["Failed to resolve host", "dns"], ["Connection refused", "connection"],
+    ["Unexpected failure " + invite, "other"],
+  ]) {
+    const { state } = await simulate({ ...inspect, info: {
+      pending_update_count: 2, last_error_date: now, last_error_message: message,
+      ip_address: invite, extra: env.TELEGRAM_BOT_TOKEN,
+    } });
+    assert.equal(state, "delivery pending=2 last_error_time=" + new Date(now * 1000).toISOString()
+      + " error=" + category);
+  }
+  for (const invalid of [-1, "0", 12.5, 99999999999, invite, { raw: invite }]) {
+    const { state } = await simulate({ ...inspect, info: {
+      pending_update_count: invalid, last_error_date: invalid, last_error_message: invalid,
+    } });
+    assert.equal(state, "delivery pending=unknown last_error_time=unknown error=other");
+  }
 });
 
 test("wrong bot, established webhooks and ambiguous invitations are left alone", async () => {
