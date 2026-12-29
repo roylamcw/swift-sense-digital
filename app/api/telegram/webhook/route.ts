@@ -1,5 +1,7 @@
 import { configuration, matches, privateMessage, tag } from "../pairing.ts";
 import { crewReply } from "../replies.ts";
+import { crewStore } from "../crew-store.ts";
+import { converse } from "../conversation.ts";
 
 const headers = { "Cache-Control": "no-store" };
 const MAX_BYTES = 32 * 1024;
@@ -22,7 +24,7 @@ function empty(status = 200) {
   return new Response(null, { status, headers });
 }
 
-// Ignore unrelated traffic. This pilot has no access to roster or sales logic.
+// Ignore unrelated traffic. The only writable data is the paired pilot's availability.
 export async function POST(request: Request) {
   const config = configuration(process.env);
   if (!config) return empty(404);
@@ -61,8 +63,20 @@ export async function POST(request: Request) {
   const updateId = (update as { update_id: number }).update_id;
   if (updateId < 0 || repeated(updateId, now)) return empty();
   const paired = matches(secret.slice(44), tag(config, "sender", m.id));
-  const text = paired ? crewReply(m.text, m.date)
-    : "This is a private pilot. Please ask your coordinator for an invitation. No updates have been saved.";
+  let text: string | null = "This is a private pilot. Please ask your coordinator for an invitation. No updates have been saved.";
+  if (paired) {
+    try {
+      text = await converse(crewStore(config,process.env),{text:m.text, sent:m.date, now, update:updateId});
+      if (!text) return empty();
+    } catch {
+      // A timeout can occur after the server committed a write. Never claim a
+      // successful save or retry a stale confirmation on an ambiguous result.
+      console.warn("[telegram-alpha] memory unavailable or state changed");
+      const info = crewReply(m.text,m.date);
+      const priority = /^I’m sorry|^Please call|^QRF is/.test(info) ? info + "\n" : "";
+      text = priority + "I couldn’t verify the latest state. Check /mine and /draft before retrying. For urgent changes, call Operations.";
+    }
+  }
 
   // Telegram executes this method as part of the successful callback. Do not
   // issue a second outbound request or claim delivery based on the HTTP status.
