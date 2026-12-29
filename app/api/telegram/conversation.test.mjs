@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { crewStore } from "./crew-store.ts";
+import { checkCrewStorage, crewStore } from "./crew-store.ts";
 import { converse, sgTime } from "./conversation.ts";
 import { snapshot } from "./snapshot.ts";
 import { mockKV } from "./mock-kv.mjs";
@@ -8,7 +8,40 @@ import { POST } from "../crew/snapshot/route.ts";
 
 const now = Date.parse("2026-12-28T10:00:00+08:00")/1000;
 const cfg = {request:"synthetic",token:"test"};
-const env = {VERCEL_ENV:"production",KV_REST_API_URL:"https://kv.invalid",KV_REST_API_TOKEN:"synthetic"};
+const env = {VERCEL_ENV:"production",CREW_KV_REST_API_URL:"https://kv.invalid",CREW_KV_REST_API_TOKEN:"synthetic"};
+
+test("the pilot never reuses legacy storage or mixes credentials", async () => {
+  const legacy = {VERCEL_ENV:"production",KV_REST_API_URL:"https://old.invalid",KV_REST_API_TOKEN:"old"};
+  for (const settings of [legacy, {...legacy, CREW_KV_REST_API_URL:env.CREW_KV_REST_API_URL},
+    {...legacy, CREW_KV_REST_API_TOKEN:"synthetic"}, {...env, VERCEL_ENV:"preview"}]) {
+    assert.throws(() => crewStore(cfg,settings), /storage_unavailable/);
+  }
+  const kv = mockKV();
+  const store = crewStore(cfg,{...legacy,...env},async (url,init) => {
+    assert.equal(init.headers.Authorization,"Bearer synthetic");
+    return kv.fetch(url,init);
+  });
+  const input = {text:"/link",sent:now,now,update:1};
+  assert.match(await converse(store,input), /\n\n[\w-]{32}$/);
+  const offline = crewStore(cfg,env,async () => new Response("private error",{status:404}));
+  await assert.rejects(converse(offline,input),/storage_unavailable/);
+});
+
+test("the build checks a disposable session and exposes only fixed status labels", async () => {
+  const kv = mockKV();
+  assert.equal(await checkCrewStorage({...env,VERCEL_ENV:"preview"},kv.fetch),"inactive");
+  assert.equal(await checkCrewStorage({VERCEL_ENV:"production"},kv.fetch),"configuration_failed");
+  assert.equal(kv.calls.length,0);
+  assert.equal(await checkCrewStorage(env,kv.fetch),"verified");
+  const [write,read] = kv.calls;
+  assert.equal(write[0],"EVAL");
+  assert.match(write[3],/^ssd:crew:check:\{[\da-f-]+\}:calendar$/);
+  assert.equal(write[4],write[3].replace("calendar","session"));
+  assert.deepEqual(write.slice(5),["","","","probe"]);
+  assert.deepEqual(read,["MGET",write[3],write[4]]);
+  assert.equal(await checkCrewStorage(env,async()=>{throw Error("sensitive");}),"write_failed");
+  assert.equal(await checkCrewStorage(env,async()=>Response.json({result:1})),"read_failed");
+});
 function scenario() {
   const kv = mockKV();
   let update = 12;

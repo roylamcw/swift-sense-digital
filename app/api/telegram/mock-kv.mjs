@@ -16,8 +16,8 @@ export function mockKV() {
       assert.equal(n,2);
       assert.match(lua,/'EX', 1200/);
       if ((db.get(k1)??"") !== old1 || (db.get(k2)??"") !== old2) return Response.json({result:0});
-      db.set(k1,new1);
-      db.set(k2,new2);
+      if (old1 !== new1) db.set(k1,new1);
+      if (old2 !== new2) db.set(k2,new2);
       return Response.json({result:1});
     },
   };

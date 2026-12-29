@@ -9,8 +9,8 @@ const now = Math.floor(Date.now() / 1000);
 const invite = randomBytes(24).toString("base64url");
 const env = {
   VERCEL_ENV: "production",
-  KV_REST_API_URL: "https://kv.invalid",
-  KV_REST_API_TOKEN: "unit-test-only",
+  CREW_KV_REST_API_URL: "https://kv.invalid",
+  CREW_KV_REST_API_TOKEN: "unit-test-only",
   TELEGRAM_BOT_TOKEN: "123456:" + randomBytes(32).toString("base64url"),
   TELEGRAM_PAIR_REQUEST: [now - 60, createHash("sha256").update(invite).digest("hex")].join(":"),
 };
@@ -257,6 +257,12 @@ test("only the paired private sender gets crew features, even after the original
   assert.match((await (await send(5, 321, "Actually 3pm to 7pm", later)).json()).text, /15:00–19:00/);
   assert.match((await (await send(6, 321, "yes", later)).json()).text, /Saved for C01/);
   assert.match((await (await send(7, 321, "what did I save?", later)).json()).text, /15:00–19:00/);
+  assert.match((await (await send(8, 321, "/link", later)).json()).text, /\n\n[\w-]{32}$/);
+  delete process.env.CREW_KV_REST_API_TOKEN;
+  const failure = (await (await send(9, 321, "/link", later)).json()).text;
+  assert.match(failure, /couldn’t verify a new connection code/);
+  assert.doesNotMatch(failure, /[\w-]{32}|unit-test-only/);
+  process.env.CREW_KV_REST_API_TOKEN = env.CREW_KV_REST_API_TOKEN;
   process.env.VERCEL_ENV = "preview";
   assert.equal((await send(5, 321, "/status", later)).status, 404);
   process.env.VERCEL_ENV = "production";
