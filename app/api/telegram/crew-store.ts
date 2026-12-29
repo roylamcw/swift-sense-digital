@@ -1,4 +1,4 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import type { Plan, Slot } from "./availability.ts";
 
 export type Row = Slot & { updated: string; revision: number };
@@ -32,16 +32,20 @@ const persist = [
   "return 1",
 ].join("\n");
 
-export function crewStore(cfg: {token: string; request: string}, env: Record<string, string | undefined>, send = fetch): Store {
-  const url = new URL(env.KV_REST_API_URL?.trim() || "");
-  const token = env.KV_REST_API_TOKEN?.trim();
-  if (url.protocol !== "https:" || url.username || url.password || !token || env.VERCEL_ENV !== "production") {
+type Environment = Record<string, string | undefined>;
+
+function crewCommand(env: Environment, send: typeof fetch) {
+  // The unprefixed KV settings belong to a separate integration. Never fall back.
+  const endpoint = env.CREW_KV_REST_API_URL?.trim();
+  const token = env.CREW_KV_REST_API_TOKEN?.trim();
+  if (env.VERCEL_ENV !== "production" || !endpoint || !token || !URL.canParse(endpoint)) {
     throw new Error("storage_unavailable");
   }
-  const scope = createHmac("sha256", cfg.token).update("crew-memory:v1:" + cfg.request).digest("hex");
-  const prefix = "ssd:crew:{" + scope + "}:";
-  const keys = [prefix + "calendar", prefix + "session"];
-  async function command(args: (number | string)[]) {
+  const url = new URL(endpoint);
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.pathname !== "/") {
+    throw new Error("storage_unavailable");
+  }
+  return async (args: (number | string)[]) => {
     const response = await send(url, {
       method: "POST", redirect: "error", cache: "no-store",
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
@@ -51,7 +55,35 @@ export function crewStore(cfg: {token: string; request: string}, env: Record<str
     const data = await response.json();
     if (data.error || !("result" in data)) throw new Error("storage_failed");
     return data.result;
+  };
+}
+
+// Test the same REST commands and atomic script as /link. Only a disposable
+// session is written (EX 1200). Never touch a pairing, calendar or sheet.
+export async function checkCrewStorage(env: Environment, send = fetch) {
+  if (env.VERCEL_ENV !== "production") return "inactive";
+  let stage = "configuration";
+  try {
+    const command = crewCommand(env, send);
+    const prefix = "ssd:crew:check:{" + randomUUID() + "}:";
+    const keys = [prefix + "calendar", prefix + "session"];
+    stage = "write";
+    if (await command(["EVAL", persist, 2, ...keys, "", "", "", "probe"]) !== 1) return "write_failed";
+    stage = "read";
+    const result = await command(["MGET", ...keys]);
+    return Array.isArray(result) && result.length === 2 && result[0] === null && result[1] === "probe"
+      ? "verified" : "read_failed";
+  } catch {
+    // Never log error bodies, request headers, keys or configuration.
+    return stage + "_failed";
   }
+}
+
+export function crewStore(cfg: {token: string; request: string}, env: Environment, send = fetch): Store {
+  const command = crewCommand(env, send);
+  const scope = createHmac("sha256", cfg.token).update("crew-memory:v1:" + cfg.request).digest("hex");
+  const prefix = "ssd:crew:{" + scope + "}:";
+  const keys = [prefix + "calendar", prefix + "session"];
   return {
     async run<T>(action: Operation<T>) {
       const before = await command(["MGET", ...keys]);

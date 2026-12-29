@@ -74,7 +74,9 @@ export async function POST(request: Request) {
       console.warn("[telegram-alpha] memory unavailable or state changed");
       const info = crewReply(m.text,m.date);
       const priority = /^I’m sorry|^Please call|^QRF is/.test(info) ? info + "\n" : "";
-      text = priority + "I couldn’t verify the latest state. Check /mine and /draft before retrying. For urgent changes, call Operations.";
+      text = /^\/link(?:@ssdcrewbot)?$/i.test(m.text.trim())
+        ? "I couldn’t verify a new connection code. Leave the sheet unchanged and try /link again later."
+        : priority + "I couldn’t verify the latest state. Check /mine and /draft before retrying. For urgent changes, call Operations.";
     }
   }
 
