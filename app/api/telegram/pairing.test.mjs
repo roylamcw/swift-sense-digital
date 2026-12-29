@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import test from "node:test";
 import { pairTelegram } from "./pairing.ts";
+import { mockKV } from "./mock-kv.mjs";
 import { POST } from "./webhook/route.ts";
 
 const now = Math.floor(Date.now() / 1000);
 const invite = randomBytes(24).toString("base64url");
 const env = {
   VERCEL_ENV: "production",
+  KV_REST_API_URL: "https://kv.invalid",
+  KV_REST_API_TOKEN: "unit-test-only",
   TELEGRAM_BOT_TOKEN: "123456:" + randomBytes(32).toString("base64url"),
   TELEGRAM_PAIR_REQUEST: [now - 60, createHash("sha256").update(invite).digest("hex")].join(":"),
 };
@@ -192,6 +195,8 @@ test("only the paired private sender gets crew features, even after the original
     }
   });
   Object.assign(process.env, env);
+  const kv = mockKV();
+  t.mock.method(globalThis, "fetch", kv.fetch);
   const { methods, state, registration } = await simulate();
   assert.equal(state, "registered");
   assert.deepEqual(methods, ["getMe", "getWebhookInfo", "getUpdates", "setWebhook", "getWebhookInfo"]);
@@ -206,7 +211,7 @@ test("only the paired private sender gets crew features, even after the original
   assert.equal(response.headers.get("cache-control"), "no-store");
   assert.deepEqual(await response.json(), {
     method: "sendMessage", chat_id: 321,
-    text: "Hello CW! Your message has been received. ESS Alpha Telegram is operational.",
+    text: "Hello CW! Your message has been received. SSD Crew Alpha is operational.",
   });
   assert.equal(await (await post(msg(), secret)).text(), "");
   for (const other of [msg(321, "   "),
@@ -231,6 +236,7 @@ test("only the paired private sender gets crew features, even after the original
   assert.doesNotMatch(guest.text, /CW|ESS|shift|roster|321/);
   assert.equal((await (await send(1001, 322, "Busy Tue after 6pm")).json()).text, guest.text);
   assert.equal(await (await send(1001, 322, "Busy Tue after 6pm")).text(), "");
+  assert.equal(kv.calls.length, 0);
   assert.match((await (await send(56, 321, "hello")).json()).text, /Hi CW/);
   assert.equal(await (await post(msg(), secret)).text(), "");
 
@@ -246,8 +252,11 @@ test("only the paired private sender gets crew features, even after the original
   assert.equal(await (await send(2, 321, "/status", later)).text(), "");
   assert.equal((await (await send(3, 322, start, later)).json()).text, guest.text);
   const preview = await (await send(4, 321, "Free tomorrow from 2pm to 6pm", later)).json();
-  assert.match(preview.text, /2pm to 6pm/);
+  assert.match(preview.text, /14:00–18:00/);
   assert.match(preview.text, /Nothing has been saved/);
+  assert.match((await (await send(5, 321, "Actually 3pm to 7pm", later)).json()).text, /15:00–19:00/);
+  assert.match((await (await send(6, 321, "yes", later)).json()).text, /Saved for C01/);
+  assert.match((await (await send(7, 321, "what did I save?", later)).json()).text, /15:00–19:00/);
   process.env.VERCEL_ENV = "preview";
   assert.equal((await send(5, 321, "/status", later)).status, 404);
   process.env.VERCEL_ENV = "production";
