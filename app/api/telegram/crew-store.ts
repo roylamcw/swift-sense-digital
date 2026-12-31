@@ -5,7 +5,7 @@ export type Row = Slot & { updated: string; revision: number };
 export type Profile = {
   revision: number;
   rows: Row[];
-  log: { revision: number; saved: string; days: string[] }[];
+  log: { revision: number; saved: string; days: string[]; standalone?: boolean }[];
   link?: { hash: string; ack?: number; at?: string };
 };
 export type Session = {

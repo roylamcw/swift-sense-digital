@@ -51,12 +51,39 @@ function linkState(p: Profile) {
   return "The sheet verified revision " + p.revision + " on " + p.link.at + " SGT.";
 }
 
+// A merged row can include older hours. Offer implicit edits only for a
+// standalone save. Revision one also supports the original pilot record.
+function lastSlot(p: Profile) {
+  const event = p.log[0];
+  if (!event || event.revision !== p.revision || event.days.length !== 1 ||
+      !(event.standalone ?? (p.revision === 1))) return;
+  const rows = p.rows.filter(r => r.day === event.days[0]);
+  if (rows.length === 1 && rows[0].revision === p.revision) return rows[0];
+}
+
+function proposedRows(plan: Plan, p: Profile, at: string) {
+  if (plan.replaceRevision === undefined) return overlay(p.rows, plan.slots, p.revision+1, at);
+  const old = lastSlot(p);
+  if (!old || plan.replaceRevision !== p.revision || plan.slots.length !== 1 ||
+      old.day !== plan.slots[0].day || old.free !== plan.slots[0].free) return null;
+  // A correction replaces the entire original window. Any hours removed
+  // become unknown. Other days are left untouched.
+  return overlay(p.rows.filter(r => r !== old), plan.slots, p.revision+1, at);
+}
+
 function draftText(plan: Plan, p: Profile, at: string) {
   if (plan.need) {
     return "You’re " + (plan.need.free ? "free" : "busy") + " on " +
       plan.need.days.map(dayLabel).join(" and ") + ". All day or certain hours? Try “2pm to 6pm” or “after 5pm”.";
   }
-  const result = overlay(p.rows, plan.slots, p.revision+1, at);
+  const result = proposedRows(plan, p, at);
+  if (!result) return null;
+  if (plan.replaceRevision !== undefined) {
+    const days = daysOf(plan.slots);
+    return "Replace your saved hours for C01 (Singapore time)?\n" +
+      "Before  " + lines(p.rows, days) + "\nAfter  " + lines(result, days) +
+      "\n\nHours left out become unknown. Reply “yes” to replace or /cancel to keep the original.";
+  }
   const details = lines(result, daysOf(plan.slots));
   if (result.length > 500 || details.length > 3200) return null;
   const warning = plan.slots.some(s => !s.free) ? "\nFor a confirmed shift, call your IC. No one will be notified." : "";
@@ -141,17 +168,32 @@ export async function converse(store: Store, input: Input): Promise<string | nul
       }
       const days = daysOf(draft.slots);
       const revision = p.revision+1;
-      const rows = overlay(p.rows, draft.slots, revision, at);
+      const rows = proposedRows(draft, p, at);
+      if (!rows) { reset(); return finish("Your saved hours changed. Check /mine and try again."); }
       if (rows.length>500) { reset(); return finish("That would exceed the sheet’s capacity. Nothing changed."); }
+      const standalone = draft.slots.length === 1 &&
+        (draft.replaceRevision !== undefined || !p.rows.some(r => r.day === days[0]));
       p.rows = rows;
       p.revision = revision;
-      p.log = [{revision, saved:at, days}, ...p.log].slice(0,100);
+      p.log = [{revision, saved:at, days, standalone}, ...p.log].slice(0,100);
       reset();
       return finish("Saved for C01 · revision " + revision + " (SGT)\n" + lines(rows,days) + "\n" + linkState(p));
     }
     // A follow-up exception can target the last confirmed all-day block.
     // Only the exception is saved. Reapplying old days could erase a correction.
     let plan = parsePlan(text,sent,draft);
+    // Reuse the same explicit time-correction grammar after a save. Do not
+    // interpret a bare time, a different day or a question as a replacement.
+    if (!draft && (!plan || plan === "unclear")) {
+      const old = lastSlot(p);
+      if (old && old.day >= today) {
+        const edit = parsePlan(text, sent, {slots:[old], replaceRevision:p.revision});
+        if (edit && edit !== "unclear" && edit.replaceRevision !== undefined) plan = edit;
+      }
+    }
+    if (draft?.replaceRevision !== undefined && /^(?:and|also|except)\b/.test(text)) {
+      plan = "unclear";
+    }
     if (!draft && text.startsWith("except ") && p.log.length) {
       const saved = p.rows.filter(r => r.revision === p.revision && r.day >= today);
       if (saved.length && saved.every(r => r.free && r.start === 0 && r.end === 1440)) {
