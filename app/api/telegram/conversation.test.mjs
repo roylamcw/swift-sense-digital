@@ -162,3 +162,70 @@ test("questions cannot save and a restored free interval is continuous", async (
   await send("yes");
   assert.match(await send("/mine"),/Free all day/);
 });
+
+test("post-save correction replaces the original pilot window only after yes, including in Sheets", async () => {
+  const {send,act,store} = scenario();
+  const at = Date.parse("2026-12-31T09:25:00+08:00")/1000;
+  await send("I'm free tomorrow from 2pm - 6pm",at);
+  assert.match(await send("Yes",at),/revision 1/);
+  // First pilot record predates the standalone marker.
+  await store().run(({profile})=>{delete profile.log[0].standalone;return {write:true,value:null};});
+  const preview = await send("actually make that 3pm-7pm",at+1000);
+  assert.match(preview,/Before .*1 Jan 2027.*14:00–18:00\nAfter .*1 Jan 2027.*15:00–19:00/);
+  assert.equal(await send("/draft",at+1001),preview);
+  assert.match(await send("/mine",at+1002),/Free 14:00–18:00/);
+  assert.match(await send("yes",at+1003),/revision 2.*\n.*Free 15:00–19:00/);
+  const key = (await send("/link",at+1004)).split("\n").pop();
+  const {token} = await act(key,"link",undefined,at+1005);
+  const data = await act(token,"read",undefined,at+1006);
+  assert.deepEqual(data.availability,[["C01","2027-01-01","15:00","19:00","Available",sgTime(at+1003),2]]);
+  assert.equal(data.activity.length,2);
+  assert.deepEqual(await act(token,"ack",2,at+1007),{ok:true});
+  assert.match(await send("/sheet",at+1008),/verified revision 2/);
+});
+
+test("a second correction keeps the same original, absolute day and busy status across midnight",async()=>{
+  const {send} = scenario();
+  const before = Date.parse("2026-12-31T23:59:00+08:00")/1000;
+  await send("Free Saturday 8am to 10am",before);
+  await send("yes",before);
+  await send("Busy tomorrow 2pm to 6pm",before);
+  await send("yes",before);
+  assert.match(await send("actually make that 3pm-7pm",before+90),/1 Jan 2027.*Busy 15:00–19:00/);
+  assert.match(await send("change it to 4pm–8pm",before+100),/14:00–18:00\nAfter .*Busy 16:00–20:00/);
+  await send("yes",before+101);
+  const saved = await send("/mine",before+102);
+  assert.match(saved,/1 Jan 2027.*Busy 16:00–20:00/);
+  assert.match(saved,/2 Jan 2027.*Free 08:00–10:00/);
+  assert.doesNotMatch(saved,/14:00|15:00/);
+});
+
+test("cancelled, unclear, expired and stale replacements leave the original alone",async()=>{
+  const {send,store} = scenario();
+  await send("Free tomorrow 2pm-6pm");await send("yes");
+  for(const s of ["3pm-7pm","actually 3pm-7pm?","actually 11pm-2am","actually sometime"]){
+    await send(s);
+    assert.match(await send("yes"),/no current draft/);
+  }
+  await send("actually 3pm-7pm");
+  await send("/cancel");
+  assert.match(await send("yes"),/no current draft/);
+  await send("actually 3pm-7pm");
+  assert.match(await send("yes",now+1200),/no current draft/);
+  await send("actually 3pm-7pm",now+1201);
+  await store().run(({profile})=>{profile.revision++;return {write:true,value:null};});
+  assert.match(await send("yes",now+1202),/saved hours changed/);
+  assert.match(await send("/mine",now+1203),/14:00–18:00/);
+});
+
+test("a multi-day, merged or overlapping save cannot erase earlier availability",async()=>{
+  for(const entries of [["Free next week"],["Free tomorrow 12pm-2pm","Free tomorrow 2pm-6pm"],
+    ["Busy tomorrow 3pm-4pm","Free tomorrow 2pm-6pm"]]){
+    const {send} = scenario();
+    for(const entry of entries){await send(entry);await send("yes");}
+    const before = await send("/mine");
+    assert.doesNotMatch(await send("actually make that 3pm-7pm"),/Replace your saved/);
+    assert.match(await send("yes"),/no current draft/);
+    assert.equal(await send("/mine"),before);
+  }
+});

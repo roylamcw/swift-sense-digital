@@ -1,7 +1,7 @@
 // Singapore local calendar. Slots are ordered, with exclusive end minutes.
 // Parse the entire phrase or ask for clarification. Do not keep user text.
 export type Slot = { day: string; start: number; end: number; free: boolean };
-export type Plan = { slots: Slot[]; need?: { days: string[]; free: boolean } };
+export type Plan = { slots: Slot[]; need?: { days: string[]; free: boolean }; replaceRevision?: number };
 type Hours = Pick<Slot, "start" | "end">;
 
 const DAY = 86_400_000;
@@ -135,7 +135,11 @@ export function parsePlan(raw: string, sent: number, previous?: Plan): Plan | "u
       }
       const days = slots.slice(first).map(s => s.day);
       if (days.some(day => day < iso(today))) return "unclear";
-      return add(slots.slice(0, first), days, last.free, text);
+      const amended = add(slots.slice(0, first), days, last.free, text);
+      if (amended !== "unclear" && previous.replaceRevision !== undefined) {
+        amended.replaceRevision = previous.replaceRevision;
+      }
+      return amended;
     }
     const more = /^(?:and |also )(.+?)(?: too)?$/.exec(text);
     if (more && slots.length && !need) {
