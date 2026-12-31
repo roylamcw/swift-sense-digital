@@ -41,7 +41,8 @@ async function setup(registered = true) {
 
 test("a linked sheet and worker chat alone cannot issue an offer",async () => {
   const secret = "a".repeat(64);
-  assert.equal(officeAllowed(secret,undefined),false);
+  assert.equal(officeAllowed(secret),false);
+  assert.equal(officeAllowed(secret,""),false);
   assert.equal(officeAllowed("",digest("")),false);
   assert.equal(officeAllowed(digest(secret),digest(secret)),false);
   assert.equal(officeAllowed(secret,digest(secret)),true);

@@ -35,7 +35,7 @@ export async function POST(request: Request) {
   try {
     const now = Math.floor(Date.now()/1000);
     if (office) {
-      if (!officeAllowed(request.headers.get("x-ssd-office") ?? "", process.env.CREW_OFFICE_SHA256)) return fail(403);
+      if (!officeAllowed(request.headers.get("x-ssd-office") ?? "")) return fail(403);
       if (body.action === "offer" && (!body.shift || typeof body.shift !== "object")) return fail(400);
       const response = await officeAction(crewStore(cfg,process.env),cfg,auth[1],body.action === "offer" ? body.shift : null,now);
       if ("error" in response) {

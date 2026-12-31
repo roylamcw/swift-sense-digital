@@ -22,9 +22,11 @@ function address(cfg: Config, value: string) {
   return id;
 }
 
-// Separate from Telegram pairing and user-issued /link codes. A public
-// fingerprint alone cannot authorize an invitation. Fail closed if unset.
-export function officeAllowed(key: string, fingerprint: string | undefined) {
+// Pinned SHA-256 fingerprint of the operator key generated in the owner's
+// private script properties. The key itself is never in the repository, sheet
+// or Telegram. This check is additional to workbook identity and /link.
+const operatorDigest = "b204bbaa7770eb6efdf01d5a01ea4633a3db26501119adcca6804522eda5dfda";
+export function officeAllowed(key: string, fingerprint = operatorDigest) {
   return !!fingerprint && /^[a-f0-9]{64}$/.test(key) && matches(digest(key), fingerprint);
 }
 
