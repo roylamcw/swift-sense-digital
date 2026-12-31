@@ -24,7 +24,7 @@ export function privateMessage(update: unknown) {
   const m = update.message as {
     chat?: { type?: string; id?: number };
     from?: { id?: number; is_bot?: boolean };
-    date: number; message_id: number; text?: string;
+    date: number; message_id: number; text?: string; reply_to_message?: { message_id?: number };
   };
   const id = m?.from?.id;
   if (!id || !Number.isSafeInteger(id) || id <= 0 || m.from?.is_bot !== false ||
@@ -32,7 +32,7 @@ export function privateMessage(update: unknown) {
       !Number.isSafeInteger(m.date) || !Number.isSafeInteger(m.message_id) ||
       m.message_id <= 0 || typeof m.text !== "string" ||
       "forward_origin" in m || "via_bot" in m || "business_connection_id" in m) return null;
-  return { id, date: m.date, text: m.text };
+  return { id, date: m.date, text: m.text, replyTo: m.reply_to_message?.message_id };
 }
 
 // The two parts authenticate Telegram's callback and pin the one paired user.

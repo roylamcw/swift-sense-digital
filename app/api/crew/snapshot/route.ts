@@ -1,5 +1,6 @@
 import { configuration, matches } from "../../telegram/pairing.ts";
 import { crewStore, digest } from "../../telegram/crew-store.ts";
+import { officeAction, officeAllowed } from "../../telegram/office.ts";
 import { snapshot, workbook } from "../../telegram/snapshot.ts";
 
 const headers = { "Cache-Control":"private, no-store" };
@@ -27,11 +28,23 @@ export async function POST(request: Request) {
   } catch {
     return fail(400);
   }
-  if (typeof body?.workbook !== "string" || !matches(digest(body.workbook),workbook) ||
-      !["link","read","ack"].includes(body.action) ||
+  if (typeof body?.workbook !== "string" || !matches(digest(body.workbook),workbook)) return fail(403);
+  const office = body.action === "offer" || body.action === "offers";
+  if ((!office && !["link","read","ack"].includes(body.action)) ||
       auth[1].length !== (body.action === "link" ? 32 : 43)) return fail(403);
   try {
-    const result = await snapshot(crewStore(cfg,process.env),auth[1],body.action,body.revision,Math.floor(Date.now()/1000));
+    const now = Math.floor(Date.now()/1000);
+    if (office) {
+      if (!officeAllowed(request.headers.get("x-ssd-office") ?? "")) return fail(403);
+      if (body.action === "offer" && (!body.shift || typeof body.shift !== "object")) return fail(400);
+      const response = await officeAction(crewStore(cfg,process.env),cfg,auth[1],body.action === "offer" ? body.shift : null,now);
+      if ("error" in response) {
+        if (response.error === "denied") return fail(403);
+        return Response.json(response,{headers,status:response.error === "invalid" ? 400 : 409});
+      }
+      return Response.json(response,{headers});
+    }
+    const result = await snapshot(crewStore(cfg,process.env),auth[1],body.action,body.revision,now);
     if (!result) return fail(403);
     return Response.json(result,{headers});
   } catch {
