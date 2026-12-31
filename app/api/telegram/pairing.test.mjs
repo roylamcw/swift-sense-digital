@@ -214,6 +214,9 @@ test("only the paired private sender gets crew features, even after the original
     text: "Hello CW! Your message has been received. SSD Crew Alpha is operational.",
   });
   assert.equal(await (await post(msg(), secret)).text(), "");
+  // Only the paired, private message above could access the workspace.
+  const pairedCalls = kv.calls.length;
+  assert.equal(pairedCalls, 2);
   for (const other of [msg(321, "   "),
     msg(321, undefined, { from: { id: 321, is_bot: true } }),
     msg(321, undefined, { chat: { type: "private", id: 777 } }),
@@ -236,7 +239,7 @@ test("only the paired private sender gets crew features, even after the original
   assert.doesNotMatch(guest.text, /CW|ESS|shift|roster|321/);
   assert.equal((await (await send(1001, 322, "Busy Tue after 6pm")).json()).text, guest.text);
   assert.equal(await (await send(1001, 322, "Busy Tue after 6pm")).text(), "");
-  assert.equal(kv.calls.length, 0);
+  assert.equal(kv.calls.length, pairedCalls);
   assert.match((await (await send(56, 321, "hello")).json()).text, /Hi CW/);
   assert.equal(await (await post(msg(), secret)).text(), "");
 
@@ -255,7 +258,7 @@ test("only the paired private sender gets crew features, even after the original
   assert.match(preview.text, /14:00–18:00/);
   assert.match(preview.text, /Nothing has been saved/);
   assert.match((await (await send(5, 321, "Actually 3pm to 7pm", later)).json()).text, /15:00–19:00/);
-  assert.match((await (await send(6, 321, "yes", later)).json()).text, /Saved for C01/);
+  assert.match((await (await send(6, 321, "yes", later)).json()).text, /Saved for CW/);
   assert.match((await (await send(7, 321, "what did I save?", later)).json()).text, /15:00–19:00/);
   assert.match((await (await send(8, 321, "/link", later)).json()).text, /\n\n[\w-]{32}$/);
   delete process.env.CREW_KV_REST_API_TOKEN;

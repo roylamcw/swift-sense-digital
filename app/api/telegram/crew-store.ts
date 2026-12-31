@@ -1,8 +1,11 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
+import type { Offer } from "./offers.ts";
 import type { Plan, Slot } from "./availability.ts";
 
 export type Row = Slot & { updated: string; revision: number };
 export type Profile = {
+  destination?: string;
+  offers?: Offer[];
   revision: number;
   rows: Row[];
   log: { revision: number; saved: string; days: string[]; standalone?: boolean }[];

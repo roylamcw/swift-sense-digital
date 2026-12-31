@@ -1,6 +1,7 @@
 import { configuration, matches, privateMessage, tag } from "../pairing.ts";
 import { crewReply } from "../replies.ts";
 import { crewStore } from "../crew-store.ts";
+import { sealAddress } from "../office.ts";
 import { converse } from "../conversation.ts";
 
 const headers = { "Cache-Control": "no-store" };
@@ -24,7 +25,7 @@ function empty(status = 200) {
   return new Response(null, { status, headers });
 }
 
-// Ignore unrelated traffic. The only writable data is the paired pilot's availability.
+// Only the paired private chat can save hours or answer office invitations.
 export async function POST(request: Request) {
   const config = configuration(process.env);
   if (!config) return empty(404);
@@ -66,7 +67,10 @@ export async function POST(request: Request) {
   let text: string | null = "This is a private pilot. Please ask your coordinator for an invitation. No updates have been saved.";
   if (paired) {
     try {
-      text = await converse(crewStore(config,process.env),{text:m.text, sent:m.date, now, update:updateId});
+      text = await converse(crewStore(config,process.env),{
+        text:m.text, sent:m.date, now, update:updateId, replyTo:m.replyTo,
+        destination:sealAddress(config,m.id),
+      });
       if (!text) return empty();
     } catch {
       // A timeout can occur after the server committed a write. Never claim a

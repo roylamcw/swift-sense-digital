@@ -56,3 +56,62 @@ test("refuses ambiguous times, unsupported dates and trailing instructions", () 
   assert.equal(parse("/status"), null);
   assert.equal(parse("I'm sick and can't work"), null);
 });
+
+test("CW’s multi-exception week uses the Singapore calendar and preserves both exclusions", () => {
+  const sent = Date.parse("2026-12-31T11:15:00+08:00") / 1000;
+  const plan = parsePlan("I’m free all of next week except Wednesday afternoon and Friday after 5pm.", sent);
+  const week = parsePlan("Free next week", sent);
+  assert.deepEqual(plan.slots.slice(0, 7), week.slots);
+  assert.deepEqual(plan.slots.slice(7), [
+    slot("2027-01-06", 720, 1080, false), slot("2027-01-08", 1020, 1440, false)
+  ]);
+  assert.deepEqual(parsePlan("except for Wednesday afternoon and Friday after 5pm", sent, week), plan);
+  assert.deepEqual(parsePlan("Available the whole of next week, but I'm busy Wed afternoon & Fri after 5 pm", sent), plan);
+  assert.deepEqual(parsePlan("actually after 6pm", sent, plan).slots.slice(7), [
+    plan.slots[7], slot("2027-01-08", 1080, 1440, false)
+  ]);
+});
+
+test("shared and distinct windows, day parts, weekday ranges and follow-up hours", () => {
+  assert.deepEqual(parse("Free next Monday through Friday 8am to noon"), parse("Free weekdays next week in the morning"));
+  assert.deepEqual(parse("Busy next week apart from Mon, Wed and Fri evenings").slots.slice(7),
+    ["04", "06", "08"].map(day => slot("2027-01-" + day, 1080, 1320)));
+  assert.deepEqual(parse("Free next weekend").slots, [slot("2027-01-09", 0, 1440), slot("2027-01-10", 0, 1440)]);
+  assert.deepEqual(parse("Free next Mon morning, Wed 3pm-7pm, and Fri evening").slots, [
+    slot("2027-01-04", 480, 720), slot("2027-01-06", 900, 1140), slot("2027-01-08", 1080, 1320)
+  ]);
+  const pending = parse("Free next week except Monday afternoon and Friday");
+  assert.deepEqual(pending.need, { days: ["2027-01-08"], free: false });
+  assert.deepEqual(parse("evening", pending), parse("Free next week except Monday afternoon, Friday evening"));
+});
+
+test("never save a partial exception list", () => {
+  for (const phrase of ["Wednesday afternoon and", "Wednesday afternoon and Friday sometime",
+    "Wednesday afternoon and tomorrow 9am-2pm", "Wednesday afternoon and Friday after 5pm except Sunday",
+    "Wednesday afternoon and Friday after 5pm and accept the role", "Wednesday and Friday 3-7",
+    "Wednesday afternoon and free Friday", "Wednesday afternoon and Friday 11pm-2am",
+    "Wednesday afternoon and Friday after 5pm or Saturday", "Wednesday afternoon, Friday too",
+    "Wednesday afternoon and Friday 3pm-7pm?", "Wednesday afternoon and " + "Fri morning and ".repeat(16) + "Sun evening"]) {
+    assert.equal(parse("Free all of next week except " + phrase), "unclear", phrase);
+  }
+  assert.equal(parse("Free next week except"), "unclear");
+  assert.equal(parse("Free next week except Friday afternoon and Wednesday 4-5"), "unclear");
+  assert.equal(parse("Free next Friday to Monday"), "unclear");
+});
+
+test("sharing explicit hours across relative dates retains support for older inputs", () => {
+  assert.deepEqual(parse("Busy tomorrow and Friday afternoon").slots,
+    [slot("2026-12-29", 720, 1080, false), slot("2027-01-01", 720, 1080, false)]);
+  assert.equal(parse("Free all week except ."), "unclear");
+  assert.equal(parse("Free next week and Wednesday afternoon"), "unclear");
+});
+
+test("natural work phrases and named changes preserve other exceptions", () => {
+  const preview = parse("I can work next week, but I can't make it Wednesday afternoon and Friday after 5pm");
+  assert.deepEqual(preview, parse("Free next week except Wed afternoon and Fri after 5pm"));
+  const edited = parse("Actually, make Wednesday 2pm to 4pm",preview);
+  assert.deepEqual(edited,parse("Free next week except Wed 2pm to 4pm and Fri after 5pm"));
+  assert.deepEqual(parse("I can't work Tuesday morning"), parse("Busy Tue 8am–12pm"));
+  assert.equal(parse("Change Wednesday to 3-7",preview),"unclear");
+  assert.equal(parse("Change Wednesday to 3pm-7pm",parse("Busy Wed morning and Wed evening")),"unclear");
+});

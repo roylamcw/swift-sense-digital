@@ -21,6 +21,13 @@ function minute(text: string) {
 
 function hours(text: string): Hours | null {
   if (/^(?:all day|whole day|the whole day|full day)$/.test(text)) return full;
+  // Always preview these local day-part defaults as exact hours before saving.
+  const part = /^(?:in the )?(morning|afternoon|evening)s?$/.exec(text);
+  if (part) {
+    if (part[1] === "morning") return { start: 480, end: 720 };
+    if (part[1] === "afternoon") return { start: 720, end: 1080 };
+    return { start: 1080, end: 1320 };
+  }
   const range = /^(?:from )?([\d: ]{1,7}(?:[ap]m)?) ?(?:to|until|till|-) ?([\d: ]{1,7}(?:[ap]m)?)$/.exec(text);
   if (range) {
     const start = minute(range[1].trim()), end = minute(range[2].trim());
@@ -62,25 +69,34 @@ function single(value: string, today: number, inside?: string[]) {
 
 function target(text: string, today: number, inside?: string[]) {
   text = text.replace(/^on /, "");
-  const span = /^(all week|(?:all )?(this|next) week|the rest of this week)(?: (.+))?$/.exec(text);
+  const span = /^(all week|(?:all )?(this|next) (week|weekdays|weekend)|the rest of this week)(?: (.+))?$/.exec(text);
   if (span && !inside) {
     const next = span[2] === "next";
     const start = next ? 7 - weekday(today) : 0;
     const days = Array.from({ length: next ? 7 : 7 - weekday(today) }, (_, i) => iso(today + (i + start) * DAY));
-    return { days, tail: span[3] ?? "all day" };
+    if (span[3] === "weekdays") days.splice(Math.max(0, days.length - 2));
+    if (span[3] === "weekend") days.splice(0, Math.max(0, days.length - 2));
+    return days.length ? { days, tail: span[4] ?? "all day" } : null;
   }
-  if (!inside && /^(next|this) (?:mon|tue|wed|thu|fri|sat|sun)\b/.test(text)) {
-    const monday = (text.startsWith("next ") ? 7 : 0) - weekday(today);
-    inside = Array.from({ length: 7 }, (_, i) => iso(today + (monday + i) * DAY));
-    text = text.slice(5);
+  const range = /^(mon|tue|wed|thu|fri|sat|sun) ?(?:to|through|till|-) ?(mon|tue|wed|thu|fri|sat|sun)(?: (.+))?$/.exec(text);
+  if (range) {
+    const from = week.indexOf(range[1]), to = week.indexOf(range[2]);
+    if (from >= to) return null;
+    text = week.slice(from, to + 1).join(" and ") + " " + (range[3] ?? "all day");
   }
-  const d = /^(today|tomorrow|mon|tue|wed|thu|fri|sat|sun|\d{4}-\d\d-\d\d|\d{1,2} [a-z]{3}(?: \d{4})?)(?: (?:and|&) (mon|tue|wed|thu|fri|sat|sun))?(?: (.+))?$/.exec(text);
+  const d = /^(today|tomorrow|mon|tue|wed|thu|fri|sat|sun|\d{4}-\d\d-\d\d|\d{1,2} [a-z]{3}(?: \d{4})?)(?: (.+))?$/.exec(text);
   if (!d) return null;
   const days = [single(d[1], today, inside)];
-  if (d[2]) days.push(single(d[2], today, inside));
-  if (days.some(day => !day || day < iso(today) || (inside && !inside.includes(day))) ||
-      (days.length > 1 && days[0] >= days[1])) return null;
-  return { days, tail: d[3] ?? "" };
+  let tail = d[2] ?? "";
+  while (tail.startsWith("and ")) {
+    const more = /^and (mon|tue|wed|thu|fri|sat|sun)(?: (.+))?$/.exec(tail);
+    if (!more) return null;
+    days.push(single(more[1], today, inside));
+    tail = more[2] ?? "";
+  }
+  if (days.some((day, i) => !day || day < iso(today) || (inside && !inside.includes(day)) ||
+      (i > 0 && days[i - 1] >= day))) return null;
+  return { days, tail };
 }
 
 function add(slots: Slot[], days: string[], free: boolean, tail: string): Plan | "unclear" {
@@ -93,35 +109,90 @@ function add(slots: Slot[], days: string[], free: boolean, tail: string): Plan |
 
 function exception(plan: Plan, text: string, today: number): Plan | "unclear" {
   if (plan.need || !plan.slots.length) return "unclear";
-  const base = plan.slots[0];
-  if (plan.slots.some(s => s.free !== base.free || s.start !== 0 || s.end !== 1440)) return "unclear";
-  const part = target(text, today, plan.slots.map(s => s.day));
-  return part ? add(plan.slots, part.days, !base.free, part.tail) : "unclear";
+  const free = plan.slots[0].free;
+  const base = plan.slots.filter(s => s.free === free);
+  if (base.some(s => s.start !== 0 || s.end !== 1440)) return "unclear";
+  return windows(text, today, !free, plan.slots, base.map(s => s.day));
+}
+
+function windows(text: string, today: number, free: boolean, slots: Slot[] = [], inside?: string[]): Plan | "unclear" {
+  // Keep a shared "next" or "this" for every day in a list.
+  if (!inside && /^(?:on )?(next|this) (?:mon|tue|wed|thu|fri|sat|sun)\b/.test(text)) {
+    text = text.replace(/^on /, "");
+    const monday = (text.startsWith("next ") ? 7 : 0) - weekday(today);
+    inside = Array.from({ length: 7 }, (_, i) => iso(today + (monday + i) * DAY));
+    text = text.slice(5);
+  }
+
+  // "Mon and Tue after 5pm" shares a window. "Mon morning and Tue
+  // after 5pm" has two independent windows, both within the stated week.
+  const parts = text.replace(/^on /, "").split(" and ");
+  let result: Plan = { slots };
+  for (let i = 0; i < parts.length; i++) {
+    let clause = parts[i];
+    while (i + 1 < parts.length && (week.includes(parts[i]) ||
+        /^(?:today|tomorrow|\d{4}-\d\d-\d\d|\d{1,2} [a-z]{3}(?: \d{4})?)$/.test(parts[i]))) {
+      clause += " and " + parts[++i];
+    }
+    const part = target(clause, today, inside);
+    if (!part || (!part.tail && i + 1 < parts.length)) return "unclear";
+    // Do not mix a week anchor and a floating weekday in separate clauses.
+    if (!inside && parts.length > 1 && /\b(?:week|weekend|weekdays)\b/.test(clause)) return "unclear";
+    const next = add(result.slots, part.days, free, part.tail);
+    if (next === "unclear") return "unclear";
+    result = next;
+  }
+  return result;
 }
 
 export function parsePlan(raw: string, sent: number, previous?: Plan): Plan | "unclear" | null {
   if (raw.length > 320 || !Number.isSafeInteger(sent) || sent < 1_000_000_000 || sent > 4_000_000_000) return "unclear";
   const today = Math.floor((sent + 8 * 3600) / 86400) * DAY;
   const input = raw.toLowerCase().trim().replace(/[’‘]/g, "'").replace(/[–—]/g, "-")
-    .replace(/[.!]+$/, "").replace(/, /g, " ").replace(/\s+/g, " ")
-    .replace(/^(?:i'm |i am |im |i will be |i'll be )/, "")
-    .replace(/^(?:my )?(.{1,100}) (?:is|are) (busy|free|unavailable|available)$/, "$2 $1")
-    .replace(/\bfor the (?:whole )?week\b/, "all week")
+    .replace(/[.!]+$/, "").replace(/\s+/g, " ")
     .replace(/\b(monday|tues(?:day)?|weds|wednesday|thurs(?:day)?|thur|friday|saturday|sunday)\b/g, s => s.slice(0, 3))
+    .replace(/^(actually|instead),\s*/, "$1 ")
+    .replace(/, ?(?=(?:mon|tue|wed|thu|fri|sat|sun)\b)/g, " and ")
+    .replace(/, /g, " ").replace(/ & /g, " and ")
+    .replace(/^(?:i'm |i am |im |i will be |i'll be )/, "")
+    .replace(/^can(?: work| do| make it) /, "free ")
+    .replace(/^i can(?: work| do| make it) /, "free ")
+    .replace(/^(?:i )?(?:can't|cannot) (?:work|do|make it) /, "busy ")
+    .replace(/^(?:my )?(.{1,100}) (?:is|are) (busy|free|unavailable|available)$/, "$2 $1")
+    .replace(/\b(?:for )?the (?:whole |entire )?week\b/, "all week")
+    .replace(/\b(?:all of|the whole of|the whole|the entire|for all of) (this|next) week\b/, "$1 week")
+    .replace(/\b(?:weekdays|mon to fri) (this|next) week\b/, "$1 weekdays")
+    .replace(/\b(this|next) week (?:weekdays|mon to fri)\b/, "$1 weekdays")
+    .replace(/\b(?:except for|apart from|excluding)\b/g, "except")
+    .replace(/^(free|available) (.+?) but (?:(?:i'm|i am) )?(?:busy|unavailable|not free) /, "$1 $2 except ")
+    .replace(/^(free|available) (.+?) but (?:i )?(?:can't|cannot) (?:work|make it) /, "$1 $2 except ")
+    .replace(/\b(?:12 )?noon\b/g, "12pm")
     .replace(/\b(?:tmr|tmrw)\b/g, "tomorrow")
     .replace(/\bevenings? (?=(?:after |from )?(?:[4-9]|1[01])(?::\d\d)? ?pm)/g, "");
   const text = input.replace(/^(?:actually |instead )?(?:make (?:that|it) |change (?:that|it) to )?/, "");
   const explicit = /^(free|available|not free|not available|busy|unavailable|blocked) (.+)$/.exec(text);
   if (explicit) {
     const [main, except, extra] = explicit[2].split(" except ");
-    const t = target(main, today);
-    if (!t || extra !== undefined) return "unclear";
-    const plan = add([], t.days, ["free", "available"].includes(explicit[1]), t.tail);
+    if (extra !== undefined || except === "") return "unclear";
+    const plan = windows(main, today, ["free", "available"].includes(explicit[1]));
     return except && plan !== "unclear" ? exception(plan, except, today) : plan;
   }
   if (previous) {
     if (text.startsWith("except ")) return exception(previous, text.slice(7), today);
     const { slots, need } = previous;
+    // A named change in a preview edits only one unambiguous window.
+    // With a week and exclusions, the named exception takes precedence.
+    const edit = /^(?:actually (?:make )?|change |make )(mon|tue|wed|thu|fri|sat|sun) (?:to )?(.+)$/.exec(input);
+    if (edit && !need && slots.length) {
+      const dates = [...new Set(slots.map(s => s.day))];
+      const day = single(edit[1], today, dates);
+      const selected = slots.filter(s => s.day === day);
+      const exceptions = selected.filter(s => s.free !== slots[0].free);
+      const candidates = exceptions.length ? exceptions : selected;
+      const time = hours(edit[2]);
+      if (!time || candidates.length !== 1 || day < iso(today)) return "unclear";
+      return {...previous, slots: slots.map(s => s === candidates[0] ? {...s, ...time} : s)};
+    }
     if (hours(text)) {
       if (need) return need.days.some(day => day < iso(today)) ? "unclear" : add(slots, need.days, need.free, text);
       if (!slots.length || text === input) return "unclear";
@@ -145,10 +216,9 @@ export function parsePlan(raw: string, sent: number, previous?: Plan): Plan | "u
     if (more && slots.length && !need) {
       const last = slots[slots.length - 1];
       const base = slots.filter(s => s.free !== last.free && s.start === 0 && s.end === 1440);
-      const t = target(more[1], today, base.length ? base.map(s => s.day) : undefined);
-      if (!t || slots.length + t.days.length > 24) return "unclear";
-      if (t.tail) return add(slots, t.days, last.free, t.tail);
-      return { slots: [...slots, ...t.days.map(day => ({ ...last, day }))] };
+      const t = windows(more[1], today, last.free, slots, base.length ? base.map(s => s.day) : undefined);
+      if (t === "unclear" || !t.need || t.slots.length !== slots.length) return t;
+      return { slots: [...slots, ...t.need.days.map(day => ({ ...last, day }))] };
     }
   }
   return /\b(free|available|busy|unavailable|blocked|except|onwards|actually)\b/.test(input) || hours(text) ? "unclear" : null;
